@@ -41,3 +41,6 @@ execute_after_dh_auto_install:
 		-Wl,-rpath=$(STAGING)/usr/lib64 \
 		-lxalarm
 	rm -rf debian/test_build
+
+execute_after_dh_fixperms:
+	chmod 755 debian/sentry-msg-monitor/etc/sysSentry/task_scripts/sentry_msg_monitor.sh
