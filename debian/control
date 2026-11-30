@@ -22,7 +22,7 @@ Standards-Version: 4.6.2
 Homepage: https://atomgit.com/openeuler/sysSentry
 
 Package: syssentry
-Section: cli-mono
+Section: admin
 Architecture: arm64
 Multi-Arch: same
 Depends:
