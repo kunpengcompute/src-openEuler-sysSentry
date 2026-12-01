@@ -1,0 +1,254 @@
+From 01dcac26e971c953594d7a39e82f7c895ef7a740 Mon Sep 17 00:00:00 2001
+From: shixuantong <sxt1001@qq.com>
+Date: Mon, 31 Aug 2026 09:53:27 +0800
+Subject: [PATCH] Use kernel uapi header for smh_common_type instead of local
+ copy
+
+The smh_common_type.h ABI header was previously duplicated and kept in
+sync by hand in both the sysSentry package and the kernel's sentry
+driver. The kernel side has now promoted it to a uapi header (see
+https://atomgit.com/openeuler/kernel/pull/24773), exposing it to
+userspace at <ub/sentry/smh_common_type.h>.
+
+Remove the sysSentry-local duplicate and include the kernel-provided
+uapi header directly, so both sides share one authoritative definition.
+
+- sentry_msg_monitor.c: include <ub/sentry/smh_common_type.h> instead of
+  the local smh_common_type.h; move SMH_VERSION_MAJOR / SMH_VERSION_MINOR
+  here, as these version macros are userspace-local and not part of the
+  uapi header.
+- ub_fault_lib.h: relocate enum sentry_ubus_mem_err_type (previously in
+  the removed header) here, alongside the ub mem fault API that consumes
+  it; fix the missing SENTRY_UB_FAULT_LIB_H include guard define.
+- smh_common_type.h: removed (now provided by the kernel uapi header).
+---
+ .../sentry_msg_monitor/sentry_msg_monitor.c   |  19 ++-
+ .../sentry_msg_monitor/smh_common_type.h      | 145 ------------------
+ .../sentry_msg_monitor/ub_fault_lib.h         |  13 ++
+ 3 files changed, 31 insertions(+), 146 deletions(-)
+ delete mode 100644 src/sentryPlugins/sentry_msg_monitor/smh_common_type.h
+
+diff --git a/src/sentryPlugins/sentry_msg_monitor/sentry_msg_monitor.c b/src/sentryPlugins/sentry_msg_monitor/sentry_msg_monitor.c
+index 0dc17e0ade76..1a18cb6f58e9 100644
+--- a/src/sentryPlugins/sentry_msg_monitor/sentry_msg_monitor.c
++++ b/src/sentryPlugins/sentry_msg_monitor/sentry_msg_monitor.c
+@@ -25,10 +25,10 @@
+ #include <time.h>
+ #include <json-c/json.h>
+ #include <libobmm.h>
++#include <ub/sentry/smh_common_type.h>
+ 
+ #include "register_xalarm.h"
+ #include "log_utils.h"
+-#include "smh_common_type.h"
+ #include "ub_fault_lib.h"
+ #include "bmc_log_lib.h"
+ 
+@@ -44,6 +44,23 @@
+ #define XALARM_PANIC_MSG_ITEM_CNT 4 // msgid_{cna:cna,eid:eid}_res
+ #define PYHS_ADDR_HEX_STR_MAX_LEN 20
+ 
++/*
++ * The main version of the sentry driver.
++ * It increases by 1 whenever there is an interface change in the Sentry driver or sysSentry package
++ */
++#define SMH_VERSION_MAJOR  1
++/*
++ * Defined as the number of message types supported for reporting by the sentry driver.
++ * The current Sentry driver supports reporting the following types of abnormal event msg:
++ * (1) panic
++ * (2) reboot
++ * (3) poweroff
++ * (4) oom
++ * (5) ub mem err
++ * (6) ub link
++ */
++#define SMH_VERSION_MINOR  6
++
+ /*
+  * Version policy:
+  *   - MAJOR: must match between kernel and userspace; mismatch = refuse to run.
+diff --git a/src/sentryPlugins/sentry_msg_monitor/smh_common_type.h b/src/sentryPlugins/sentry_msg_monitor/smh_common_type.h
+deleted file mode 100644
+index 75bb72a3fe53..000000000000
+--- a/src/sentryPlugins/sentry_msg_monitor/smh_common_type.h
++++ /dev/null
+@@ -1,145 +0,0 @@
+-/*
+- * Copyright (c) 2025 Huawei Technologies Co., Ltd.
+- * sysSentry is licensed under the Mulan PSL v2.
+- * You can use this software according to the terms and conditions of the Mulan PSL v2.
+- * You may obtain a copy of Mulan PSL v2 at:
+- *     http://license.coscl.org.cn/MulanPSL2
+- * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR
+- * IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FIT FOR A PARTICULAR
+- * PURPOSE.
+- * See the Mulan PSL v2 for more details.
+-
+- * Description: header file for sentry msg monitor
+- * Author: Luckky
+- * Create: 2025-02-18
+-*/
+-
+-#ifndef SMH_COMMON_TYPE_H
+-#define SMH_COMMON_TYPE_H
+-
+-#include <stdint.h>
+-
+-#define SMH_TYPE ('}')
+-#define OOM_EVENT_MAX_NUMA_NODES 8
+-#define EID_MAX_LEN 40 // eid str len 39 + '\0'
+-
+-/* ---- version query response ---- */
+-struct smh_version_info {
+-    uint32_t major;           /* sizeof(struct sentry_msg_helper_msg) */
+-    uint32_t minor;           /* highest value in sentry_msg_helper_msg_type enum */
+-};
+-
+-
+-/*
+- * The main version of the sentry driver.
+- * It increases by 1 whenever there is an interface change in the Sentry driver or sysSentry package
+- */
+-#define SMH_VERSION_MAJOR  1
+-/*
+- * Defined as the number of message types supported for reporting by the sentry driver.
+- * The current Sentry driver supports reporting the following types of abnormal event msg:
+- * (1) panic
+- * (2) reboot
+- * (3) poweroff
+- * (4) oom
+- * (5) ub mem err
+- * (6) ub link
+- */
+-#define SMH_VERSION_MINOR  6
+-
+-enum {
+-    SMH_CMD_MSG_ACK = 0x10,
+-    SMH_CMD_VERSION_CHECK = 0x11,
+-};
+-
+-#define SMH_MSG_ACK _IO(SMH_TYPE, SMH_CMD_MSG_ACK)
+-#define SMH_VERSION_CHECK  _IOR(SMH_TYPE, SMH_CMD_VERSION_CHECK, struct smh_version_info)
+-
+-/*
+- * enum ras_err_type — mirror of the kernel's ub-mem-decoder.h values.
+- * This enum must be kept in sync with the kernel header.  Any divergence
+- * will cause convert_ubus_type_to_sentry_type() to misclassify or silently
+- * drop new error types.
+- */
+-enum ras_err_type {
+-    UB_MEM_ATOMIC_DATA_ERR = 0,
+-    UB_MEM_READ_DATA_ERR,
+-    UB_MEM_FLOW_POISON,
+-    UB_MEM_FLOW_READ_AUTH_POISON,
+-    UB_MEM_FLOW_READ_AUTH_RESPERR,
+-    UB_MEM_TIMEOUT_POISON,
+-    UB_MEM_TIMEOUT_RESPERR,
+-    UB_MEM_READ_DATA_POISON,
+-    UB_MEM_READ_DATA_RESPERR,
+-    MAR_NOPORT_VLD_INT_ERR,
+-    MAR_FLUX_INT_ERR,
+-    MAR_WITHOUT_CXT_ERR,
+-    RSP_BKPRE_OVER_TIMEOUT_ERR,
+-    MAR_NEAR_AUTH_FAIL_ERR,
+-    MAR_FAR_AUTH_FAIL_ERR,
+-    MAR_TIMEOUT_ERR,
+-    MAR_ILLEGAL_ACCESS_ERR,
+-    REMOTE_READ_DATA_ERR_OR_WRITE_RESPONSE_ERR,
+-};
+-
+-enum sentry_ubus_mem_err_type {
+-    SENTRY_MEM_ERR_ROUTE,
+-    SENTRY_MEM_FLUX_INT,
+-    SENTRY_MEM_ERR_OUTBOUND_TRANSLATION,
+-    SENTRY_MEM_ERR_INBOUND_TRANSLATION,
+-    SENTRY_MEM_ERR_TIMEOUT,
+-    SENTRY_MEM_ERR_BUS,
+-    SENTRY_MEM_ERR_UCE,
+-    SENTRY_MEM_ERR_NO_REPORT = 1000,
+-};
+-
+-/* ---- message types (enum values are the ABI) ---- */
+-enum sentry_msg_helper_msg_type {
+-    SMH_MESSAGE_POWER_OFF,
+-    SMH_MESSAGE_OOM,
+-    SMH_MESSAGE_PANIC,
+-    SMH_MESSAGE_KERNEL_REBOOT,
+-    SMH_MESSAGE_UB_MEM_ERR,
+-    SMH_MESSAGE_PANIC_ACK,
+-    SMH_MESSAGE_KERNEL_REBOOT_ACK,
+-    SMH_MESSAGE_HEARTBEAT,
+-    SMH_MESSAGE_HEARTBEAT_ACK,
+-    SMH_MESSAGE_LINK_EVENT,
+-    SMH_MESSAGE_UNKNOWN,
+-};
+-
+-/* ---- the primary kernel↔userspace data structure ---- */
+-struct sentry_msg_helper_msg {
+-    enum sentry_msg_helper_msg_type type;
+-    uint64_t msgid;
+-    uint64_t start_send_time;
+-    uint64_t timeout_time;
+-    // reboot_info is empty
+-    union {
+-        struct {
+-            int nr_nid;
+-            int nid[OOM_EVENT_MAX_NUMA_NODES];
+-            int sync;
+-            int timeout;
+-            int reason;
+-        } oom_info;
+-        struct {
+-            uint32_t cna;
+-            char eid[EID_MAX_LEN];
+-        } remote_info;
+-        struct {
+-            uint64_t pa;
+-            int mem_type;
+-            int fault_with_kill;
+-            enum ras_err_type raw_ubus_mem_err_type;
+-        } ub_mem_info;
+-        struct {
+-            uint16_t port_id;
+-            unsigned int scna;
+-            int link_event;
+-        } link_info;
+-    } helper_msg_info;
+-    unsigned long res;
+-};
+-
+-#endif
+diff --git a/src/sentryPlugins/sentry_msg_monitor/ub_fault_lib.h b/src/sentryPlugins/sentry_msg_monitor/ub_fault_lib.h
+index eece6087403b..680b67f91d52 100644
+--- a/src/sentryPlugins/sentry_msg_monitor/ub_fault_lib.h
++++ b/src/sentryPlugins/sentry_msg_monitor/ub_fault_lib.h
+@@ -15,6 +15,8 @@
+ */
+ 
+ #ifndef SENTRY_UB_FAULT_LIB_H
++#define SENTRY_UB_FAULT_LIB_H
++
+ #include <stdint.h>
+ #include <libobmm.h>
+ 
+@@ -23,5 +25,16 @@
+ #define FD_MODE 0
+ #define NUMA_MODE 1
+ 
++enum sentry_ubus_mem_err_type {
++    SENTRY_MEM_ERR_ROUTE,
++    SENTRY_MEM_FLUX_INT,
++    SENTRY_MEM_ERR_OUTBOUND_TRANSLATION,
++    SENTRY_MEM_ERR_INBOUND_TRANSLATION,
++    SENTRY_MEM_ERR_TIMEOUT,
++    SENTRY_MEM_ERR_BUS,
++    SENTRY_MEM_ERR_UCE,
++    SENTRY_MEM_ERR_NO_REPORT = 1000,
++};
++
+ int find_and_send_sigbus_to_thread(mem_id memid, unsigned long obmm_offset);
+ #endif
+-- 
+2.43.0
+
